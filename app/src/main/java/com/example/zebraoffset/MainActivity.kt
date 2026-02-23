@@ -213,24 +213,26 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // Для Android 13+ (API 33+)
         override fun onCharacteristicChanged(
             gatt: BluetoothGatt,
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray
         ) {
             val response = value.toString(Charsets.UTF_8)
-            Log.d(TAG, "onCharacteristicChanged: '$response'")
+            Log.d(TAG, "onCharacteristicChanged (new): '$response'")
+            runOnUiThread { handleCharacteristicResponse(response) }
+        }
 
-            runOnUiThread {
-                // Проверяем, является ли ответ результатом команды сохранения
-                if (isWaitingForSaveResponse) {
-                    handleSaveResponse(response)
-                } else {
-                    // Обычная обработка параметров
-                    printerResponse += response
-                    parseSettingsResponse(printerResponse)
-                }
-            }
+        // Для Android 12 и ниже (API < 33) — DEPRECATED, но необходим!
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicChanged(
+            gatt: BluetoothGatt,
+            characteristic: BluetoothGattCharacteristic
+        ) {
+            val response = characteristic.value?.toString(Charsets.UTF_8) ?: return
+            Log.d(TAG, "onCharacteristicChanged (legacy): '$response'")
+            runOnUiThread { handleCharacteristicResponse(response) }
         }
 
         override fun onDescriptorWrite(
@@ -243,6 +245,15 @@ class MainActivity : ComponentActivity() {
 
         override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
             Log.d(TAG, "MTU изменён: $mtu, status=$status")
+        }
+    }
+
+    private fun handleCharacteristicResponse(response: String) {
+        if (isWaitingForSaveResponse) {
+            handleSaveResponse(response)
+        } else {
+            printerResponse += response
+            parseSettingsResponse(printerResponse)
         }
     }
 
