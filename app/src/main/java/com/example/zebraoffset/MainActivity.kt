@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private var offsetX by mutableStateOf("0")
     private var offsetY by mutableStateOf("0")
     private var darkness by mutableStateOf("0")
+    private var tearOff by mutableStateOf("0")  // Новый параметр
     private var printerModel by mutableStateOf("")
     private var serialNumber by mutableStateOf("")
     private var isConnected by mutableStateOf(false)
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
     private var offsetXError by mutableStateOf<String?>(null)
     private var offsetYError by mutableStateOf<String?>(null)
     private var darknessError by mutableStateOf<String?>(null)
+    private var tearOffError by mutableStateOf<String?>(null)  // Новый параметр ошибки
 
     // Константы для пробной печати
     private val testDataMatrix = "_1020481132905438611260220100826_d02991118249_d02921262"
@@ -77,7 +79,7 @@ class MainActivity : ComponentActivity() {
 
     // Внутренний буфер ответа принтера
     private var printerResponse = ""
-    // Порядок чтения: 0=X, 1=Y, 2=darkness
+    // Порядок чтения: 0=X, 1=Y, 2=darkness, 3=tearOff
     private var readStep = 0
 
     // Флаг для определения типа текущей операции
@@ -126,10 +128,12 @@ class MainActivity : ComponentActivity() {
                         offsetX = "0"
                         offsetY = "0"
                         darkness = "0"
+                        tearOff = "0"  // Новый параметр
                         // Сбрасываем ошибки
                         offsetXError = null
                         offsetYError = null
                         darknessError = null
+                        tearOffError = null  // Новый параметр
                         Log.d(TAG, "Значения сброшены на 0 из-за отключения")
                     }
                 }
@@ -321,9 +325,11 @@ class MainActivity : ComponentActivity() {
                         offsetX = offsetX,
                         offsetY = offsetY,
                         darkness = darkness,
+                        tearOff = tearOff,
                         offsetXError = offsetXError,
                         offsetYError = offsetYError,
                         darknessError = darknessError,
+                        tearOffError = tearOffError,
                         isConnected = isConnected,
                         isSavingConfig = isSavingConfig,
                         isApplyingConfig = isApplyingConfig,
@@ -339,6 +345,10 @@ class MainActivity : ComponentActivity() {
                         onDarknessChange = { newValue ->
                             darkness = newValue
                             validateDarkness(newValue)
+                        },
+                        onTearOffChange = { newValue ->
+                            tearOff = newValue
+                            validateTearOff(newValue)
                         },
                         onConnectClick = { connectToPrinter() },
                         onDisconnectClick = { disconnectFromPrinter() },
@@ -424,11 +434,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    // Новая функция валидации для tear-off
+    private fun validateTearOff(value: String) {
+        tearOffError = when {
+            value.isEmpty() -> "Поле не может быть пустым"
+            !value.matches(Regex("^-?\\d+$")) -> "Только целые числа"
+            else -> {
+                try {
+                    val intValue = value.toInt()
+                    // Для ZD421 диапазон от -120 до 120 [citation:1]
+                    if (intValue < -120 || intValue > 120) {
+                        "Значение должно быть в диапазоне -120 до 120"
+                    } else null
+                } catch (e: NumberFormatException) {
+                    "Некорректное число"
+                }
+            }
+        }
+    }
+
     private fun validateAllFields(): Boolean {
         validateOffsetX(offsetX)
         validateOffsetY(offsetY)
         validateDarkness(darkness)
-        return offsetXError == null && offsetYError == null && darknessError == null
+        validateTearOff(tearOff)
+        return offsetXError == null && offsetYError == null &&
+                darknessError == null && tearOffError == null
     }
 
     /**
@@ -719,11 +750,13 @@ class MainActivity : ComponentActivity() {
         offsetX = "0"
         offsetY = "0"
         darkness = "0"
+        tearOff = "0"
 
         // Сбрасываем ошибки
         offsetXError = null
         offsetYError = null
         darknessError = null
+        tearOffError = null
 
         Toast.makeText(this, "Отключено от принтера", Toast.LENGTH_SHORT).show()
 
@@ -738,15 +771,18 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // Устанавливаем флаг применения параметров
         isApplyingConfig = true
 
-        // Проверяем и преобразуем значения (уже должны быть валидными)
         val xValue = offsetX.toInt().toString()
         val yValue = offsetY.toInt().toString()
         val darknessValue = darkness.toFloat().toString()
+        val tearOffValue = try {
+            tearOff.toInt().toString()  // Просто число, без padStart
+        } catch (e: Exception) {
+            "0"
+        }
 
-        Log.d(TAG, "Применяем: X=$xValue, Y=$yValue, Darkness=$darknessValue")
+        Log.d(TAG, "Применяем для ZD421: X=$xValue, Y=$yValue, Darkness=$darknessValue, TearOff=$tearOffValue")
 
         Thread {
             try {
@@ -756,13 +792,13 @@ class MainActivity : ComponentActivity() {
                 Thread.sleep(300)
                 sendCommand(gatt, characteristic, "! U1 setvar \"print.tone\" \"$darknessValue\"\r\n")
                 Thread.sleep(300)
+                sendCommand(gatt, characteristic, "! U1 setvar \"ezpl.tear_off\" \"$tearOffValue\"\r\n")  // ← исправлено
+                Thread.sleep(500)
 
-                // Читаем обратно для подтверждения
                 readCurrentSettings()
 
                 runOnUiThread {
                     Toast.makeText(this@MainActivity, "Параметры применены", Toast.LENGTH_SHORT).show()
-                    // Сбрасываем флаг после успешного применения
                     isApplyingConfig = false
                 }
             } catch (e: Exception) {
@@ -835,101 +871,96 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
+    // Список команд для последовательного чтения
+    private val readCommands = listOf(
+        "! U1 getvar \"zpl.left_position\"\r\n",
+        "! U1 getvar \"zpl.label_top\"\r\n",
+        "! U1 getvar \"print.tone\"\r\n",
+        "! U1 getvar \"ezpl.tear_off\"\r\n"
+    )
+
     private fun readCurrentSettings() {
         val gatt = bluetoothGatt ?: return
         val characteristic = writeCharacteristic ?: return
 
         printerResponse = ""
         readStep = 0
-        Log.d(TAG, "Запрашиваем текущие параметры")
+        Log.d(TAG, "Запрашиваем текущие параметры для ZD421")
 
+        // Отправляем только первую команду, остальные — по цепочке после ответов
         Thread {
-            sendCommand(gatt, characteristic, "! U1 getvar \"zpl.left_position\"\r\n")
-            Thread.sleep(100)
-            sendCommand(gatt, characteristic, "! U1 getvar \"zpl.label_top\"\r\n")
-            Thread.sleep(100)
-            sendCommand(gatt, characteristic, "! U1 getvar \"print.tone\"\r\n")
+            sendCommand(gatt, characteristic, readCommands[0])
         }.start()
     }
 
     private fun parseSettingsResponse(response: String) {
         Log.d(TAG, "Парсим ответ (step=$readStep): '$response'")
 
-        // Удаляем лишние пробелы и кавычки
         var cleanResponse = response.trim()
-
-        // Убираем кавычки если есть
         if (cleanResponse.startsWith("\"") && cleanResponse.endsWith("\"")) {
             cleanResponse = cleanResponse.substring(1, cleanResponse.length - 1)
         }
-
         Log.d(TAG, "Очищенный ответ: '$cleanResponse'")
 
-        // Пропускаем ответы, которые не являются числами (например, "?" от команд сохранения)
         if (cleanResponse == "?" || cleanResponse.isEmpty()) {
             Log.d(TAG, "Пропускаем нечисловой ответ")
             printerResponse = ""
             return
         }
 
+        val gatt = bluetoothGatt
+        val characteristic = writeCharacteristic
+
         try {
             when (readStep) {
                 0 -> {
-                    // Парсим X (должно быть целое число)
-                    val xValue = cleanResponse.toFloat().toInt()
-                    offsetX = xValue.toString()
+                    offsetX = cleanResponse.toFloat().toInt().toString()
                     validateOffsetX(offsetX)
+                    Log.d(TAG, "Установлено X=$offsetX")
                     readStep = 1
                     printerResponse = ""
-                    Log.d(TAG, "Установлено X=$offsetX")
+                    // Отправляем следующую команду
+                    if (gatt != null && characteristic != null) {
+                        Thread { sendCommand(gatt, characteristic, readCommands[1]) }.start()
+                    }
                 }
                 1 -> {
-                    // Парсим Y (должно быть целое число)
-                    val yValue = cleanResponse.toFloat().toInt()
-                    offsetY = yValue.toString()
+                    offsetY = cleanResponse.toFloat().toInt().toString()
                     validateOffsetY(offsetY)
+                    Log.d(TAG, "Установлено Y=$offsetY")
                     readStep = 2
                     printerResponse = ""
-                    Log.d(TAG, "Установлено Y=$offsetY")
+                    if (gatt != null && characteristic != null) {
+                        Thread { sendCommand(gatt, characteristic, readCommands[2]) }.start()
+                    }
                 }
                 2 -> {
-                    // Парсим плотность (может быть дробное)
-                    val dValue = cleanResponse.toFloat()
-                    darkness = dValue.toString()
+                    darkness = cleanResponse.toFloat().toString()
                     validateDarkness(darkness)
+                    Log.d(TAG, "Установлено Darkness=$darkness")
+                    readStep = 3
+                    printerResponse = ""
+                    if (gatt != null && characteristic != null) {
+                        Thread { sendCommand(gatt, characteristic, readCommands[3]) }.start()
+                    }
+                }
+                3 -> {
+                    tearOff = cleanResponse.toFloat().toInt().toString()
+                    validateTearOff(tearOff)
+                    Log.d(TAG, "Установлено TearOff=$tearOff")
                     readStep = 0
                     printerResponse = ""
-                    Log.d(TAG, "Установлено Darkness=$darkness")
+                    // Всё прочитано
+                    Log.d(TAG, "Все параметры успешно прочитаны")
                 }
             }
         } catch (e: NumberFormatException) {
-            Log.e(TAG, "Ошибка парсинга числа: '${cleanResponse}'", e)
-            // Если не удалось распарсить, пробуем другой формат
-            val numberPattern = Regex("-?\\d+(?:\\.\\d+)?")
-            val match = numberPattern.find(cleanResponse)
+            Log.e(TAG, "Ошибка парсинга: '$cleanResponse'", e)
+            val match = Regex("-?\\d+(?:\\.\\d+)?").find(cleanResponse)
             if (match != null) {
-                val numberStr = match.value
-                when (readStep) {
-                    0 -> {
-                        offsetX = numberStr.toFloat().toInt().toString()
-                        validateOffsetX(offsetX)
-                        readStep = 1
-                    }
-                    1 -> {
-                        offsetY = numberStr.toFloat().toInt().toString()
-                        validateOffsetY(offsetY)
-                        readStep = 2
-                    }
-                    2 -> {
-                        darkness = numberStr
-                        validateDarkness(darkness)
-                        readStep = 0
-                    }
-                }
-                printerResponse = ""
-                Log.d(TAG, "Парсинг через regex успешен")
+                // Рекурсивно обрабатываем найденное число
+                parseSettingsResponse(match.value)
             } else {
-                // Если не удалось найти число, сбрасываем буфер и продолжаем
                 printerResponse = ""
             }
         }
@@ -966,9 +997,11 @@ fun MainScreen(
     offsetX: String,
     offsetY: String,
     darkness: String,
+    tearOff: String,  // Новый параметр
     offsetXError: String?,
     offsetYError: String?,
     darknessError: String?,
+    tearOffError: String?,  // Новый параметр ошибки
     isConnected: Boolean,
     isSavingConfig: Boolean,
     isApplyingConfig: Boolean,
@@ -976,6 +1009,7 @@ fun MainScreen(
     onOffsetXChange: (String) -> Unit,
     onOffsetYChange: (String) -> Unit,
     onDarknessChange: (String) -> Unit,
+    onTearOffChange: (String) -> Unit,  // Новый callback
     onConnectClick: () -> Unit,
     onDisconnectClick: () -> Unit,
     onApplyOffsetClick: () -> Unit,
@@ -1229,13 +1263,42 @@ fun MainScreen(
                     )
                 )
 
+                // Новое поле для tear-off
+                OutlinedTextField(
+                    value = tearOff,
+                    onValueChange = onTearOffChange,
+                    label = { Text("Положение отрыва (-120 до 120)") },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    enabled = isConnected && !isApplyingConfig && !isSavingConfig && !isPrinting,
+                    singleLine = true,
+                    isError = tearOffError != null,
+                    supportingText = tearOffError?.let {
+                        { Text(it, color = colorScheme.error) }
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = colorScheme.primary,
+                        unfocusedBorderColor = colorScheme.onSurfaceVariant,
+                        errorBorderColor = colorScheme.error,
+                        focusedLabelColor = colorScheme.primary,
+                        unfocusedLabelColor = colorScheme.onSurfaceVariant,
+                        errorLabelColor = colorScheme.error,
+                        cursorColor = colorScheme.primary,
+                        focusedTextColor = colorScheme.onSurface,
+                        unfocusedTextColor = colorScheme.onSurface,
+                        disabledTextColor = colorScheme.onSurface.copy(alpha = 0.38f),
+                        disabledBorderColor = colorScheme.onSurface.copy(alpha = 0.12f),
+                        disabledLabelColor = colorScheme.onSurface.copy(alpha = 0.38f)
+                    )
+                )
+
                 Button(
                     onClick = onApplyOffsetClick,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 8.dp),
                     enabled = isConnected && !isApplyingConfig && !isSavingConfig && !isPrinting &&
-                            offsetXError == null && offsetYError == null && darknessError == null,
+                            offsetXError == null && offsetYError == null &&
+                            darknessError == null && tearOffError == null,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colorScheme.primary,
                         contentColor = colorScheme.onPrimary,
@@ -1277,7 +1340,6 @@ fun MainScreen(
                     style = MaterialTheme.typography.titleMedium,
                     color = colorScheme.primary
                 )
-
 
                 Button(
                     onClick = onPrintTestClick,
@@ -1339,7 +1401,8 @@ fun MainScreen(
                     onClick = onSaveConfigClick,
                     modifier = Modifier.fillMaxWidth(),
                     enabled = isConnected && !isSavingConfig && !isApplyingConfig && !isPrinting &&
-                            offsetXError == null && offsetYError == null && darknessError == null,
+                            offsetXError == null && offsetYError == null &&
+                            darknessError == null && tearOffError == null,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colorScheme.primary,
                         contentColor = colorScheme.onPrimary,
